@@ -184,47 +184,57 @@ def render(project, doc, fonts):
 
     def chart():
         nonlocal y
-        base = y - 199
+        base = y - 240
         rows = project.followup
-        dates = np.array([date.fromisoformat(visits[i]["date"]).toordinal() for i in rows])
-        steps = 81 + 457 * (dates - dates[0]) / (dates[-1] - dates[0])
+        dates = [date.fromisoformat(visits[i]["date"]) for i in rows]
+        span = (dates[-1] - dates[0]).days
+        steps = [91 + 461 * (d - dates[0]).days / span for d in dates]
 
         def yp(v):
-            return base + (v - 0.6) * 131
+            return base + (v - 0.6) * 140
 
         c.saveState()
         c.setLineWidth(0.65)
-        c.line(73, base, 73, yp(2) + 8)
-        c.line(73, base, 546, base)
+        c.line(82, base, 82, yp(2) + 8)
+        c.line(82, base, 561, base)
         for v in (0.75, 1, 1.25, 1.5, 1.75, 2):
-            c.line(70, yp(v), 73, yp(v))
-            text(65, yp(v) - 4, ("%g" % v), False, "right")
-        for xx, i in zip(steps, rows):
-            if i in doc["chart_ticks"]:
-                c.line(xx, base, xx, base - 3)
-                d = date.fromisoformat(visits[i]["date"])
-                text(xx, base - 15, d.strftime("%b %Y"), True, "center")
-                text(xx, base - 28, i, False, "center")
-        for j, (label, dash) in enumerate(zip(labels, ([], [6, 2], [1.2, 2]))):
-            px = 82 + 155 * j
+            c.line(79, yp(v), 82, yp(v))
+            text(74, yp(v) - 4, f"{v:g}×", False, "right")
+        years = {}
+        for xx, i, d in zip(steps, rows, dates):
+            years.setdefault(d.year, []).append(xx)
+            bold = i in doc["chart_ticks"]
+            c.line(xx, base, xx, base - 4)
+            text(xx, base - 16, str(d.day), bold, "center")
+            text(xx, base - 29, d.strftime("%b"), bold, "center")
+        for year, xs in years.items():
+            c.setLineWidth(0.45)
+            c.line(xs[0] - 10, base - 35, xs[-1] + 10, base - 35)
+            text((xs[0] + xs[-1]) / 2, base - 49, str(year), True, "center")
+
+        styles = [("#0066A6", []), ("#BF4B05", [6, 2.5]), ("#00785C", [1.5, 2.5])]
+        for j, (label, (color, dash)) in enumerate(zip(labels, styles)):
+            px = 99 + 163 * j
+            c.setStrokeColor(colors.HexColor(color))
+            c.setFillColor(colors.HexColor(color))
             c.setDash(dash)
-            c.setLineWidth(1.35)
-            c.line(px, base - 47, px + 31, base - 47)
+            c.setLineWidth(1.65)
+            c.line(px, y - 13, px + 31, y - 13)
             c.setDash([])
-            text(px + 38, base - 51, label.title())
+            text(px + 38, y - 17, label.title(), True)
             p = c.beginPath()
             for xx, i in zip(steps, rows):
                 (p.moveTo if i == rows[0] else p.lineTo)(xx, yp(sense(i)[label]))
             c.setDash(dash)
             c.drawPath(p)
             c.setDash([])
+            c.setLineWidth(1.3)
             for xx, i in zip(steps, rows):
                 special = i in doc["protocol_changes"]
-                c.setFillGray(1 if special else 0)
-                c.circle(xx, yp(sense(i)[label]), 2.8 if special else 1.6, fill=1)
-            c.setFillGray(0)
+                c.setFillColor(colors.white if special else colors.HexColor(color))
+                c.circle(xx, yp(sense(i)[label]), 3 if special else 1.9, fill=1)
         c.restoreState()
-        y = base - 66
+        y = base - 59
 
     def original_t2():
         nonlocal y
