@@ -237,7 +237,12 @@ def render(project, doc, fonts):
             for j, i in enumerate(project.config["panel_visits"]):
                 pos = 104 + 235 * j
                 src = sources[i, tag]
-                c.drawImage(str(here / "panels" / (i + "-" + tag + ".png")), pos, y - 216, 216, 216)
+                panel = here / "panels" / f"{i}-{tag}.png"
+                width, height = c.drawImage(str(panel), pos, y - 216, 216, 216)
+                mask = np.load(panel.with_suffix(".mask.npy"))
+                if mask.shape != (height, width) or width != height:
+                    raise ValueError(f"T2 outline size mismatch for {panel.name}")
+                border(mask[::-1].T, pos, y - 216, 216 / width)
                 text(
                     pos + 108,
                     y - 230,

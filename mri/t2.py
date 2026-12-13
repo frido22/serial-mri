@@ -36,10 +36,10 @@ def regions(project, sites):
 def project_mask(values, grid, native, tx):
     image = sitk.GetImageFromArray(values.T.astype("uint8"))
     image.CopyInformation(grid)
-    return xyz(sitk.Resample(image, native, tx.GetInverse(), sitk.sitkNearestNeighbor))
+    return sitk.Resample(image, native, tx.GetInverse(), sitk.sitkNearestNeighbor)
 
 
-def panels(project, folder, visit, sites, tx, white):
+def panels(project, folder, visit, sites, tx, white, mapped):
     base = project.work / "access" / visit
     key = json.loads(base.with_suffix(".extracted.json").read_text())["T2"]
     series = json.loads(base.with_suffix(".catalog.json").read_text())["series"][key]
@@ -50,10 +50,10 @@ def panels(project, folder, visit, sites, tx, white):
                 d = pydicom.dcmread(stream)
             u, v = np.asarray(d.ImageOrientationPatient, float).reshape(2, 3)
             slices.append((d, u, v, np.cross(u, v), np.asarray(d.ImagePositionPatient, float)))
-    for name, points in sites.items():
+    for code, (name, points) in enumerate(sites.items(), 2):
         center = project.grid.TransformContinuousIndexToPhysicalPoint(points.mean(0))
         point = np.asarray(tx.TransformPoint(center))
-        d, u, v, _, origin = min(slices, key=lambda s: abs(s[3] @ (point - s[4])))
+        d, u, v, normal, origin = min(slices, key=lambda s: abs(s[3] @ (point - s[4])))
         sy, sx = map(float, d.PixelSpacing)
         if abs(u[0]) < 0.85 or abs(v[1]) < 0.85 or abs(sx - sy) > 0.001:
             raise ValueError(f"Unexpected T2 orientation or spacing at {visit}")
@@ -62,15 +62,25 @@ def panels(project, folder, visit, sites, tx, white):
         crop = d.pixel_array[y - h : y + h + 1, x - h : x + h + 1]
         if crop.shape != (2 * h + 1, 2 * h + 1):
             raise ValueError(f"Truncated crop at {visit}, {name}")
+        # Sample the measured labels at the original DICOM pixel centers.
+        plane = sitk.Resample(
+            mapped, [2 * h + 1, 2 * h + 1, 1], sitk.Transform(3, sitk.sitkIdentity),
+            sitk.sitkNearestNeighbor, origin + (x - h) * sx * u + (y - h) * sy * v,
+            (sx, sy, 1.0), np.column_stack((u, v, normal)).ravel().tolist(),
+        )
+        mask = sitk.GetArrayFromImage(plane)[0] == code
+        if not mask.any():
+            raise ValueError(f"Empty T2 outline at {visit}, {name}")
         if u[0] > 0:
-            crop = crop[:, ::-1]
+            crop, mask = crop[:, ::-1], mask[:, ::-1]
         if v[1] < 0:
-            crop = crop[::-1]
+            crop, mask = crop[::-1], mask[::-1]
         values = crop.astype(float) * float(d.get("RescaleSlope", 1)) + float(
             d.get("RescaleIntercept", 0)
         )
         image = Image.fromarray(np.clip(255 * values / white, 0, 255).astype("uint8"))
         image.save(project.out / f"{visit}-{name}.png")
+        np.save(project.out / f"{visit}-{name}.mask.npy", mask)
         yield dict(visit=visit, site=name, series_number=d.SeriesNumber, instance=d.InstanceNumber)
 
 
@@ -85,7 +95,8 @@ def main():
     for visit in project.config["t2_visits"]:
         native = read(project.work / "t2" / f"{visit}_t2.nii.gz")
         tx = sitk.ReadTransform(str(project.work / "t2" / f"{visit}_flair.tfm"))
-        labels = project_mask(masks, project.grid, native, tx)
+        mapped = project_mask(masks, project.grid, native, tx)
+        labels = xyz(mapped)
         values = xyz(native)
         ref = np.median(values[(labels == 1) & (values > 0)])
         for code, name in enumerate(sites, 2):
@@ -102,9 +113,9 @@ def main():
                 )
             )
         if args.dicom_dir and visit in project.config["panel_visits"]:
-            reference = project_mask(left, project.grid, native, tx)
+            reference = xyz(project_mask(left, project.grid, native, tx))
             white = project.config["t2_window"] * np.median(values[(reference == 1) & (values > 0)])
-            sources.extend(panels(project, args.dicom_dir, visit, sites, tx, white))
+            sources.extend(panels(project, args.dicom_dir, visit, sites, tx, white, mapped))
     save_rows(project.out / "native_grid.csv", rows)
     if sources:
         save_rows(project.out / "source_panels.csv", sources)
