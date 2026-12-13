@@ -172,8 +172,8 @@ def render(project, doc, fonts):
             text(X, y - 21, name, True)
             text(X, y - 38, "z = " + str(z))
             text(X, y - 58, "L         R")
-            for j, (x, i) in enumerate(zip(cols, dates)):
-                ax(i, z, x, y, w, mark=m if locator and j == 1 else None)
+            for x, i in zip(cols, dates):
+                ax(i, z, x, y, w, mark=m if locator else None)
             y -= w * (doc["flairs"][3] - doc["flairs"][2]) / (doc["flairs"][1] - doc["flairs"][0]) + 5
         y -= 4
 
