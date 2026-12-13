@@ -109,6 +109,9 @@ class Project:
     def array(self, visit, name):
         if name in ("flair", "adc", "t1c"):
             return self.aligned(self.source(visit, name))
+        return self.resample(visit, name, self.grid)
+
+    def resample(self, visit, name, grid):
         if name == "t2":
             path = self.work / "t2" / f"{visit}_t2.nii.gz"
             transform = self.work / "t2" / f"{visit}_flair.tfm"
@@ -118,7 +121,7 @@ class Project:
         else:
             raise ValueError(name)
         tx = sitk.ReadTransform(str(transform))
-        return xyz(sitk.Resample(read(path), self.grid, tx, sitk.sitkLinear, 0, sitk.sitkFloat32))
+        return xyz(sitk.Resample(read(path), grid, tx, sitk.sitkLinear, 0, sitk.sitkFloat32))
 
     def write_labels(self, name, values):
         image = sitk.GetImageFromArray(values.T.astype("uint8"))

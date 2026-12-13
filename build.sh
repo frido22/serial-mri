@@ -12,7 +12,7 @@ measure() {
 measure cavity cavity --regions "$REGIONS"
 measure overlap symmetric
 measure trajectory symmetric/trajectory --dicom-dir "$DICOM_DIR"
-measure t2 panels --dicom-dir "$DICOM_DIR"
+measure t2 panels
 measure pet pet --dicom-dir "$DICOM_DIR" --mirror-axis "$AXIS"
 measure sites sites
 measure diffusion diffusion --dicom-dir "$DICOM_DIR" --mirror-axis "$AXIS"

@@ -26,6 +26,8 @@ The workflow starts from a prepared study on a 1 mm RAS grid. Images, masks, tra
 
 Each visit has an `id`, ISO `date` and paths to `flair`, `t1c` and `adc`. The [loader](mri/common.py) reads two fixed regions from `site_file` using `site_keys`. Each entry in `windows` pairs earlier and later visit lists. The first pair is primary. Each period requires a strict majority of its scans. The separate `secondary` pair checks agreement on other dates.
 
+The T2 panels use the same slice levels and fixed outlines as the FLAIR views. The renderer interpolates each T2 volume directly onto the display plane. Ratios under the panels use the full 3D region on each scan's acquisition grid.
+
 ## Run
 
 Use Python 3.12 and export the variables above. From the repository root run

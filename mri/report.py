@@ -4,6 +4,7 @@ from pathlib import Path
 import csv
 import json
 import numpy as np
+import SimpleITK as sitk
 from scipy import ndimage as nd
 from common import Project, parser, xyz
 from PIL import Image
@@ -140,11 +141,11 @@ def render(project, doc, fonts):
         m[tuple(groups[name].T)] = True
         return m
 
-    sites = [
-        (titles[0], doc["levels"][0], region(names[0])),
-        (titles[2], doc["levels"][1], loss),
-        (titles[1], doc["levels"][2], region(names[1])),
-    ]
+    sites = {
+        names[0]: (doc["levels"][0], region(names[0])),
+        project.loss_name: (doc["levels"][1], loss),
+        names[1]: (doc["levels"][2], region(names[1])),
+    }
 
     @lru_cache(maxsize=6)
     def display(i):
@@ -168,8 +169,8 @@ def render(project, doc, fonts):
         for x, i in zip(cols, dates):
             text(x + w / 2, y - 10, stamp(i), True, "center")
         y -= 18
-        for name, z, m in sites:
-            text(X, y - 21, name, True)
+        for name, (z, m) in sites.items():
+            text(X, y - 21, name.title(), True)
             text(X, y - 38, "z = " + str(z))
             text(X, y - 58, "L         R")
             for x, i in zip(cols, dates):
@@ -236,30 +237,41 @@ def render(project, doc, fonts):
         c.restoreState()
         y = base - 59
 
-    def original_t2():
+    def aligned_t2():
         nonlocal y
-        for j, i in enumerate(project.config["panel_visits"]):
+        rows = {(r["visit"], r["region"]): r for r in table("panels/native_grid.csv")}
+        dates = project.config["panel_visits"]
+        radius = project.config["t2_radius_mm"]
+        side = 2 * radius
+        for j, i in enumerate(dates):
             text(212 + 235 * j, y - 10, stamp(i), True, "center")
         y -= 17
-        sources = {(r["visit"], r["site"]): r for r in table("panels/source_panels.csv")}
-        for tag in names:
-            text(X, y - 16, tag.title(), True)
-            for j, i in enumerate(project.config["panel_visits"]):
-                pos = 104 + 235 * j
-                src = sources[i, tag]
-                panel = here / "panels" / f"{i}-{tag}.png"
-                width, height = c.drawImage(str(panel), pos, y - 216, 216, 216)
-                mask = np.load(panel.with_suffix(".mask.npy"))
-                if mask.shape != (height, width) or width != height:
-                    raise ValueError(f"T2 outline size mismatch for {panel.name}")
-                border(mask[::-1].T, pos, y - 216, 216 / width)
-                text(
-                    pos + 108,
-                    y - 230,
-                    f"Series {src['series_number']}, image {src['instance']}",
-                    False,
-                    "center",
-                )
+        for name in names:
+            z, mask = sites[name]
+            a, b = np.rint(nd.center_of_mass(mask)[:2]).astype(int) - radius
+            if a < 0 or b < 0 or a + side > mask.shape[0] or b + side > mask.shape[1]:
+                raise ValueError(f"Crop outside the reference grid for {name}")
+            outline = mask[a : a + side, b : b + side, z]
+            if not outline.any():
+                raise ValueError(f"Empty T2 outline for {name}")
+
+            # Align the outer edges of the 0.25 mm display pixels and the 1 mm mask.
+            plane = sitk.Image(side * 4, side * 4, 1, sitk.sitkFloat32)
+            plane.SetDirection(project.grid.GetDirection())
+            plane.SetSpacing((0.25, 0.25, 1.0))
+            start = (a - 0.375, b - 0.375, float(z))
+            plane.SetOrigin(project.grid.TransformContinuousIndexToPhysicalPoint(start))
+            text(X, y - 16, name.title(), True)
+            text(X, y - 33, f"z = {z}")
+            for j, i in enumerate(dates):
+                row = rows[i, name]
+                data = project.resample(i, "t2", plane)[:, :, 0]
+                white = project.config["t2_window"] * float(row["reference"])
+                pic = Image.fromarray(np.clip(data.T[::-1] * (255 / white), 0, 255).astype("uint8"))
+                x = 104 + 235 * j
+                c.drawImage(ImageReader(pic), x, y - 216, 216, 216)
+                border(outline, x, y - 216, 216 / side)
+                text(x + 108, y - 230, f"{float(row['site_left']):.2f}×", True, "center")
             y -= 242
 
     def signal():
@@ -556,7 +568,7 @@ def render(project, doc, fonts):
             grid,
             series,
             chart,
-            original_t2,
+            aligned_t2,
             signal,
             volumes,
             visits_table,
