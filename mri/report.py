@@ -183,10 +183,11 @@ def render(project, doc, fonts):
 
     native_rows = table("symmetric/trajectory/native_grid.csv")
 
-    def chart():
+    def chart(scanner_model=None):
         nonlocal y
-        base = y - 240
+        base = y - 240 - (18 if scanner_model else 0)
         rows = project.followup
+        other = set(doc["protocol_changes"]).intersection(rows)
         dates = [date.fromisoformat(visits[i]["date"]) for i in rows]
         span = (dates[-1] - dates[0]).days
         steps = [91 + 461 * (d - dates[0]).days / span for d in dates]
@@ -194,7 +195,19 @@ def render(project, doc, fonts):
         def yp(v):
             return base + (v - 0.6) * 140
 
+        def marker(x, height, hollow, color=colors.black):
+            c.setLineWidth(1.3)
+            c.setStrokeColor(color)
+            c.setFillColor(colors.white if hollow else color)
+            c.circle(x, height, 3 if hollow else 1.9, fill=1)
+
         c.saveState()
+        if scanner_model:
+            marker(103, y - 31, False)
+            text(114, y - 35, f"{scanner_model} ({len(rows) - len(other)} scans)")
+            marker(362, y - 31, True)
+            c.setFillColor(colors.black)
+            text(373, y - 35, f"Other scanner models ({len(other)} scans)")
         c.setLineWidth(0.65)
         c.line(82, base, 82, yp(2) + 8)
         c.line(82, base, 561, base)
@@ -229,11 +242,8 @@ def render(project, doc, fonts):
             c.setDash(dash)
             c.drawPath(p)
             c.setDash([])
-            c.setLineWidth(1.3)
             for xx, i in zip(steps, rows):
-                special = i in doc["protocol_changes"]
-                c.setFillColor(colors.white if special else colors.HexColor(color))
-                c.circle(xx, yp(sense(i)[label]), 3 if special else 1.9, fill=1)
+                marker(xx, yp(sense(i)[label]), i in other, colors.HexColor(color))
         c.restoreState()
         y = base - 59
 
