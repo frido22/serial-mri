@@ -1,0 +1,9 @@
+*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/requirements.txt
+!/build.sh
+!/mri/
+!/mri/*.py

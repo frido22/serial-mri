@@ -1,0 +1,574 @@
+"""Render the review with the private text, slice selections and local measurements."""
+
+from pathlib import Path
+import csv
+import json
+import numpy as np
+from scipy import ndimage as nd
+from common import Project, parser, xyz
+from PIL import Image
+from datetime import date
+from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.platypus import Paragraph, Table, TableStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib import colors
+from functools import lru_cache
+
+
+def render(project, doc, fonts):
+    file = project.out / "review.pdf"
+    names = project.site_names
+    labels = (*names, project.loss_name)
+    titles = [name.title() for name in labels]
+    first, second = project.primary
+    here = project.results
+    visits = project.rows
+    brain = xyz(project.grid) > 0
+    load = project.aligned
+    total = len(doc["pages"])
+    y = 0
+    F, B = "AR", "AB"
+    for key, font in [(F, "Arial"), (B, "Arial Bold")]:
+        pdfmetrics.registerFont(TTFont(key, str(fonts / (font + ".ttf"))))
+    c = canvas.Canvas(str(file), pagesize=(612, 792), pageCompression=1)
+    c.setTitle(doc["title"])
+    c.setSubject(doc["credit"])
+    c.setAuthor("Independent case review")
+    X, W = 44, 524
+
+    def text(x, y, s, bold=False, align="left"):
+        c.setFont(B if bold else F, 11)
+        {"left": c.drawString, "center": c.drawCentredString, "right": c.drawRightString}[align](x, y, s)
+
+    def page(title, n):
+        nonlocal y
+        text(X, 751, title, True)
+        text(568, 751, "Confidential     /     " + str(n), "", "right")
+        c.setLineWidth(0.55)
+        c.line(X, 742, 568, 742)
+        c.bookmarkPage("p" + str(n))
+        c.addOutlineEntry(title, "p" + str(n))
+        text(568, 27, doc["date"], False, "right")
+        if n != total:
+            text(X, 27, f"Contents   /   {total}")
+            c.linkRect("", f"p{total}", (X, 20, X + 97, 39), thickness=0)
+        y = 726
+
+    def style(bold=False, lead=14.5):
+        return ParagraphStyle(
+            "text", fontName=B if bold else F, fontSize=11, leading=lead, textColor=colors.black
+        )
+
+    def para(s, b=False, gap=9):
+        nonlocal y
+        p = Paragraph(s, style(b))
+        h = p.wrap(W, 740)[1]
+        y -= h
+        p.drawOn(c, X, y)
+        y -= gap
+
+    def head(s):
+        nonlocal y
+        y -= 4
+        para(s, True, 4)
+
+    def grid(widths, rows):
+        nonlocal y
+        lines = [[Paragraph(str(x), style(i == 0, 13.6)) for x in row] for i, row in enumerate(rows)]
+        t = Table(lines, colWidths=widths)
+        t.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LINEABOVE", (0, 0), (-1, 0), 0.6, colors.black),
+                    ("LINEBELOW", (0, 0), (-1, 0), 0.45, colors.black),
+                    ("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.black),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        y -= t.wrap(W, 740)[1]
+        t.drawOn(c, X, y)
+        y -= 12
+
+    def border(m, px, py, s):
+        path = c.beginPath()
+        for i, j in zip(*np.where(m)):
+            for u, v in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+                if 0 <= i + u < m.shape[0] and 0 <= j + v < m.shape[1] and m[i + u, j + v]:
+                    continue
+                x0, y0 = i + 0.5 + u * 0.5, j + 0.5 + v * 0.5
+                path.moveTo(px + (x0 - v * 0.5) * s, py + (y0 - u * 0.5) * s)
+                path.lineTo(px + (x0 + v * 0.5) * s, py + (y0 + u * 0.5) * s)
+        c.saveState()
+        c.setLineCap(1)
+        for gray, w in [(0, 1.85), (1, 0.8)]:
+            c.setStrokeGray(gray)
+            c.setLineWidth(w)
+            c.drawPath(path, stroke=1, fill=0)
+        c.restoreState()
+
+    def table(path):
+        with (here / path).open() as stream:
+            return list(csv.DictReader(stream))
+
+    def stamp(i):
+        return i + "   " + date.fromisoformat(visits[i]["date"]).strftime("%d %b %Y")
+
+    depth = np.load(project.geometry)["brain_depth"]
+    left = (depth > 3) & (np.arange(len(depth))[:, None, None] < project.reference_stop)
+    change = load(here / "symmetric/change.nii.gz")
+
+    def event(kind):
+        return change == {"gain": 1, "loss": 2, "persistent": 3}[kind]
+
+    def largest(v):
+        a, n = nd.label(v, nd.generate_binary_structure(3, 2))
+        return a == (1 + np.argmax(np.bincount(a.ravel())[1:]))
+
+    loss = largest(event("loss"))
+    groups = project.sites()
+
+    def region(name):
+        m = np.zeros_like(brain)
+        m[tuple(groups[name].T)] = True
+        return m
+
+    sites = [
+        (titles[0], doc["levels"][0], region(names[0])),
+        (titles[2], doc["levels"][1], loss),
+        (titles[1], doc["levels"][2], region(names[1])),
+    ]
+
+    @lru_cache(maxsize=6)
+    def display(i):
+        v = project.array(i, "flair")
+        hi = doc["white_levels"]["flair"] * np.median(v[left])
+        return np.clip(v * (255 / hi), 0, 255).astype("uint8")
+
+    def ax(i, k, x, top, width, span=None, mark=None):
+        a, b, h, j = span or doc["flairs"]
+        s = width / (b - a)
+        pic = Image.fromarray(np.ascontiguousarray(display(i)[a:b, h:j, k].T[::-1]))
+        bottom = top - s * (j - h)
+        c.drawImage(ImageReader(pic), x, bottom, width, s * (j - h))
+        if mark is not None:
+            border(mark[a:b, h:j, k], x, bottom, s)
+
+    def series(dates, locator=False):
+        nonlocal y
+        w = 146
+        cols = [112, 265, 418]
+        for x, i in zip(cols, dates):
+            text(x + w / 2, y - 10, stamp(i), True, "center")
+        y -= 18
+        for name, z, m in sites:
+            text(X, y - 21, name, True)
+            text(X, y - 38, "z = " + str(z))
+            text(X, y - 58, "L         R")
+            for j, (x, i) in enumerate(zip(cols, dates)):
+                ax(i, z, x, y, w, mark=m if locator and j == 1 else None)
+            y -= w * (doc["flairs"][3] - doc["flairs"][2]) / (doc["flairs"][1] - doc["flairs"][0]) + 5
+        y -= 4
+
+    def sense(i):
+        return {r["region"]: float(r["relative"]) for r in native_rows if r["visit"] == i}
+
+    native_rows = table("symmetric/trajectory/native_grid.csv")
+
+    def chart():
+        nonlocal y
+        base = y - 199
+        rows = project.followup
+        dates = np.array([date.fromisoformat(visits[i]["date"]).toordinal() for i in rows])
+        steps = 81 + 457 * (dates - dates[0]) / (dates[-1] - dates[0])
+
+        def yp(v):
+            return base + (v - 0.6) * 131
+
+        c.saveState()
+        for v in (0.75, 1, 1.25, 1.5, 1.75, 2):
+            text(71, yp(v) - 4, ("%g" % v), False, "right")
+            c.setLineWidth(0.65 if v == 1 else 0.23)
+            c.line(79, yp(v), 550, yp(v))
+        for j, (label, dash) in enumerate(zip(labels, ([], [6, 2], [1.2, 2]))):
+            px = 82 + 155 * j
+            c.setDash(dash)
+            c.setLineWidth(1.35)
+            c.line(px, base - 47, px + 31, base - 47)
+            c.setDash([])
+            text(px + 38, base - 51, label.title())
+            p = c.beginPath()
+            for xx, i in zip(steps, rows):
+                (p.moveTo if i == rows[0] else p.lineTo)(xx, yp(sense(i)[label]))
+            c.setDash(dash)
+            c.drawPath(p)
+            c.setDash([])
+            for xx, i in zip(steps, rows):
+                special = i in doc["protocol_changes"]
+                c.setFillGray(1 if special else 0)
+                c.circle(xx, yp(sense(i)[label]), 2.8 if special else 1.6, fill=1)
+            c.setFillGray(0)
+        c.restoreState()
+        for xx, i in zip(steps, rows):
+            if i in doc["chart_ticks"]:
+                d = date.fromisoformat(visits[i]["date"])
+                text(xx, base - 12, d.strftime("%b %Y"), True, "center")
+                text(xx, base - 26, i, False, "center")
+        y = base - 66
+
+    def original_t2():
+        nonlocal y
+        for j, i in enumerate(project.config["panel_visits"]):
+            text(212 + 235 * j, y - 10, stamp(i), True, "center")
+        y -= 17
+        sources = {(r["visit"], r["site"]): r for r in table("panels/source_panels.csv")}
+        for tag in names:
+            text(X, y - 16, tag.title(), True)
+            for j, i in enumerate(project.config["panel_visits"]):
+                pos = 104 + 235 * j
+                src = sources[i, tag]
+                c.drawImage(str(here / "panels" / (i + "-" + tag + ".png")), pos, y - 216, 216, 216)
+                text(
+                    pos + 108,
+                    y - 230,
+                    f"Series {src['series_number']}, image {src['instance']}",
+                    False,
+                    "center",
+                )
+            y -= 242
+
+    def signal():
+        samples = {
+            (v["visit"], v["site"]): v
+            for v in table("sites/region_samples.csv")
+            if v["region"] == "site"
+        }
+
+        def pair(k, seq):
+            return " / ".join(format(float(samples[k, site][seq]), ".2f") for site in names)
+
+        grid(
+            [106, 98, 98, 98, 124],
+            [["Scan", "FLAIR", "T2", "ADC", "T1 before contrast"]]
+            + [
+                [date.fromisoformat(visits[v]["date"]).strftime("%d %b %Y")]
+                + [pair(v, seq) for seq in ("flair", "t2", "adc", "pre")]
+                for v in first + second
+            ],
+        )
+
+    periods = {
+        (r["early"], r["late"], r["method"], r["margin"], r["sector"]): int(r["net"]) / 1000
+        for r in table("symmetric/periods.csv")
+    }
+
+    def amount(v):
+        from decimal import Decimal, ROUND_HALF_UP
+
+        value = Decimal(str(v)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return f"{value:+.2f}".replace("-", "−")
+
+    methods = [
+        ("raw", "FLAIR threshold"),
+        ("corrected", "After N4 correction"),
+        ("model", "Raidionics model"),
+        ("combined", "Combined map"),
+    ]
+
+    def changes(m):
+        return [
+            amount(periods["+".join(first), "+".join(second), m, w, k])
+            for w, k in [
+                *(("main", label) for label in labels),
+                ("main", "all"),
+                ("wide", "all"),
+            ]
+        ]
+
+    def volumes():
+        grid(
+            [146, 77, 69, 68, 73, 91],
+            [["Definition", *titles, "Total", "Total, wider"]]
+            + [[label] + changes(m) for m, label in methods],
+        )
+
+    def visits_table():
+        fluidml = {q["visit"]: float(q["primary_ml"]) for q in table("cavity/summary.csv")}
+        fields = {q["visit"]: q["field"] for q in table(project.work / "access/native_inventory.csv")}
+        rows = [["Visit", "Date", "Field", *titles, "Fluid, mL"]]
+        for i in visits:
+            d = date.fromisoformat(visits[i]["date"]).strftime("%d %b %Y")
+            row = [i, d, (fields[i]) + " T"]
+            row += (
+                ([f"{sense(i)[tag]:.2f}" for tag in labels] + [f"{fluidml[i]:.1f}"])
+                if i in project.followup
+                else ["—"] * 4
+            )
+            rows.append(row)
+        grid([45, 102, 56, 84, 75, 73, 89], rows)
+
+    def cavity():
+        nonlocal y
+        w = 126
+        for x0, cap in zip(
+            [116, 274, 432],
+            [
+                i + "   " + date.fromisoformat(visits[i]["date"]).strftime("%b %Y")
+                for i in doc["cavity_pair"]
+            ]
+            + ["Change map"],
+        ):
+            text(x0 + w / 2, y - 10, cap, True, "center")
+        y -= 19
+        fluidm = np.load(here / "cavity/cavity_t1_adc.npz")
+        for k, kind, ym in doc["fluid_slices"]:
+            tag = kind.title()
+            v = event(kind)
+            text(X, y - 20, "z = " + str(k))
+            text(X, y - 37, tag, True)
+            span = (*doc["fluid_crop"], ym - 55, ym + 55)
+            for i, x0 in zip(doc["cavity_pair"], (116, 274)):
+                ax(i, k, x0, y, w, span, mark=fluidm[i])
+            ax(doc["cavity_pair"][-1], k, 432, y, w, span, mark=v)
+            y -= w * 1.1 + 6
+        y -= 6
+
+    def fluid_table(widths, header):
+        rows = [header]
+        for r in table("cavity/summary.csv"):
+            if r["visit"] in doc["fluid_table_visits"]:
+                study = date.fromisoformat(visits[r["visit"]]["date"])
+                limits = "–".join(f"{float(r[k]):.1f}" for k in ("strict_ml", "broad_ml"))
+                rows.append([study.strftime("%B %Y"), f"{float(r['primary_ml']):.1f}", limits])
+        grid(widths, rows)
+
+    def drift_table(widths, header):
+        data = {(r["site"], r["sequence"]): r for r in table("sites/drift.csv")}
+        rows = [header]
+        for seq, name in [
+            ("flair", "FLAIR"),
+            ("t2", "Conventional T2"),
+            ("adc", "ADC"),
+            ("pre", "T1 before contrast"),
+        ]:
+            row = [name]
+            for site in names:
+                r = data[site, seq]
+                row += [
+                    f"{float(r['site_delta']):+.3f}".replace("-", "−"),
+                    f"{float(r['max_abs_left_drift']):.3f}",
+                ]
+            rows.append(row)
+        grid(widths, rows)
+
+    def adc_table(widths, header):
+        data = {
+            (r["visit"], r["site"]): r for r in table("diffusion/adc.csv") if r["registration"] == "adc"
+        }
+        rows = [header]
+        for k in project.config["diffusion"]["pairs"]:
+            row = [date.fromisoformat(visits[k]["date"]).strftime("%b %Y")]
+            for site in (*names, "left"):
+                r = data[k, site]
+                row.append(f"{float(r['adc']):,g}")
+                if site != "left":
+                    row.append(f"{float(r['direct']):,.0f}")
+            rows.append(row)
+        grid(widths, rows)
+
+    def spatial():
+        regions = {r["region"]: r for r in table("symmetric/spatial.csv")}
+
+        def counts(key):
+            row = regions[key]
+            n, a, b, k = [int(row[x]) for x in ("n", "first", "other", "both")]
+            return [f"{n:,}", f"{a:,}", f"{b:,}", f"{k:,} ({100 * k / n:.1f}%)"]
+
+        grid(
+            [173, 72, 76, 79, 124],
+            [["Newly bright area", "Points", "First", "Second", "Both"]]
+            + [
+                [label] + counts(k)
+                for k, label in [
+                    ("original", "All locations"),
+                    *((name, name.title() + " side") for name in names),
+                    ("wider margin", "Wider margin¹"),
+                    ("outside", "Farther from both sites²"),
+                ]
+            ],
+        )
+
+    def thresholds():
+        rows = table("symmetric/overlap.csv")
+
+        def overlap(r):
+            return f"{int(r['agree']):,} ({float(r['percent']):.1f}%)"
+
+        columns = ["Main margin", "Wider margin", "Neither early scan bright"]
+        headers = [
+            label + "<br/>" + format(int(rows[4 * j]["locations"]), ",") + " locations"
+            for j, label in enumerate(columns)
+        ]
+        grid(
+            [113, 122, 131, 158],
+            [["Minimum shift", *headers]]
+            + [
+                [s, overlap(rows[j]), overlap(rows[4 + j]), overlap(rows[8 + j])]
+                for j, s in enumerate(["Direction only", "Over 5%", "Over 10%", "Over 20%"])
+            ],
+        )
+
+    def paired():
+        nonlocal y
+        joint = load(here / "symmetric/support.nii.gz") == 4
+        levels = {k: doc["white_levels"][k] for k in ("t2", "adc", "pre")}
+        side = doc["crop_width"]
+        imgs = {}
+        for k in doc["comparison_pair"]:
+            for name in levels:
+                a = project.array(k, name)
+                top = levels[name] * np.median(a[left & (a > 0)])
+                imgs[k, name] = np.clip(a * 255 / top, 0, 255).astype("uint8")
+        w = 110
+        for j, label in enumerate(
+            [f"{name}, z = {box[2]}" for name, box in zip(titles[:2], doc["crops"])]
+        ):
+            x0 = 109 + 233 * j
+            text(x0 + w + 3, y - 11, label, True, "center")
+            for t, k in enumerate(doc["comparison_pair"]):
+                text(x0 + w / 2 + t * (w + 6), y - 29, k, False, "center")
+        y -= 36
+        for tag, lab in [("t2", "T2"), ("adc", "ADC"), ("pre", "T1 before")]:
+            text(X, y - 18, lab, True)
+            if tag == "pre":
+                text(X, y - 33, "contrast", True)
+            for j, (a, b, z) in enumerate(doc["crops"]):
+                x0 = 109 + 233 * j
+                for t, k in enumerate(doc["comparison_pair"]):
+                    x = x0 + t * (w + 6)
+                    block = imgs[k, tag][a : a + side, b : b + side, z]
+                    pic = Image.fromarray(np.ascontiguousarray(block.T[::-1]))
+                    c.drawImage(ImageReader(pic), x, y - w, w, w)
+                    if t:
+                        border(joint[a : a + side, b : b + side, z], x, y - w, w / side)
+            y -= w + 7
+
+    windows = [
+        ("+".join(before), "+".join(after), a, b)
+        for (before, after), (a, b) in zip(project.windows, doc["plot_labels"])
+    ]
+
+    def volume_plot():
+        nonlocal y
+        c.saveState()
+
+        def at(v):
+            return 269 + 176 * v
+
+        for x0, lab in [(X, "Earlier"), (111, "Later"), (501, "Main"), (562, "Wider")]:
+            text(x0, y - 12, lab, True, "right" if x0 > 450 else "left")
+        text(321, y - 12, "Net volume change, mL", True, "center")
+        y -= 20
+        c.setLineWidth(0.5)
+        c.line(X, y, 568, y)
+        c.setDash(2, 2)
+        c.line(at(0), y - 4, at(0), y - 28 * len(windows))
+        c.setDash()
+        for i, (early, late, a, b) in enumerate(windows):
+            yp = y - 14 - 28 * i
+            if len(early.split("+")) != len(late.split("+")):
+                c.setLineWidth(0.4)
+                c.line(X, yp + 14, 568, yp + 14)
+            text(X, yp - 4, a, i == 0)
+            text(111, yp - 4, b, i == 0)
+            main, wide = [periods[early, late, "combined", m, "all"] for m in ("main", "wide")]
+            c.setLineWidth(0.8)
+            c.line(at(wide), yp, at(main), yp)
+            for value, xx, fill in [(wide, 562, 1), (main, 501, 0)]:
+                c.setFillGray(fill)
+                c.circle(at(value), yp, 3.4, stroke=1, fill=1)
+                c.setFillGray(0)
+                text(xx, yp - 4, amount(value), i == 0, "right")
+        y -= 28 * len(windows) + 2
+        c.line(at(-0.5), y, at(1), y)
+        for k in [-0.5, 0, 0.5, 1]:
+            c.line(at(k), y, at(k), y - 3)
+            text(at(k), y - 16, str(k).replace("-", "−"), False, "center")
+        c.restoreState()
+        y -= 26
+
+    def contents():
+        nonlocal y
+        for n, pp, label in doc["contents"]:
+            y -= 14
+            text(X + 3, y, pp, True)
+            if n >= doc["appendices_start"]:
+                letter, rest = label.split(None, 1)
+                text(X + 70, y, letter)
+                text(X + 116, y, rest)
+            else:
+                text(X + 70, y, label)
+            c.linkRect("", "p" + str(n), (X, y - 5, 568, y + 14), thickness=0)
+            y -= 6
+        y -= 12
+        c.line(X, y, 568, y)
+        y -= 9
+
+    def references():
+        nonlocal y
+        for label, url in doc["references"]:
+            y -= 17
+            text(X, y, label)
+            text(X + 190, y, url)
+            c.linkURL(url, (X + 190, y - 3, 568, y + 11), relative=0, thickness=0)
+        y -= 13
+
+    draw = {
+        f.__name__: f
+        for f in (
+            para,
+            head,
+            grid,
+            series,
+            chart,
+            original_t2,
+            signal,
+            volumes,
+            visits_table,
+            cavity,
+            drift_table,
+            adc_table,
+            fluid_table,
+            spatial,
+            thresholds,
+            paired,
+            volume_plot,
+            contents,
+            references,
+        )
+    }
+    for n, sheet in enumerate(doc["pages"], 1):
+        page(sheet["title"], n)
+        for name, *args in sheet["blocks"]:
+            draw[name](*args)
+        if y < 40:
+            raise ValueError(f"Content overflows page {n}")
+        c.showPage()
+    c.save()
+
+
+if __name__ == "__main__":
+    p = parser(__doc__)
+    p.add_argument("--review", type=Path, required=True, help="Authorized review JSON")
+    p.add_argument("--fonts", type=Path, default=Path("/System/Library/Fonts/Supplemental"))
+    args = p.parse_args()
+    if not args.measurements:
+        p.error("--measurements is required to render the report")
+    render(Project(args), json.loads(args.review.read_text()), args.fonts)
