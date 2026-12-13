@@ -193,10 +193,18 @@ def render(project, doc, fonts):
             return base + (v - 0.6) * 131
 
         c.saveState()
+        c.setLineWidth(0.65)
+        c.line(73, base, 73, yp(2) + 8)
+        c.line(73, base, 546, base)
         for v in (0.75, 1, 1.25, 1.5, 1.75, 2):
-            text(71, yp(v) - 4, ("%g" % v), False, "right")
-            c.setLineWidth(0.65 if v == 1 else 0.23)
-            c.line(79, yp(v), 550, yp(v))
+            c.line(70, yp(v), 73, yp(v))
+            text(65, yp(v) - 4, ("%g" % v), False, "right")
+        for xx, i in zip(steps, rows):
+            if i in doc["chart_ticks"]:
+                c.line(xx, base, xx, base - 3)
+                d = date.fromisoformat(visits[i]["date"])
+                text(xx, base - 15, d.strftime("%b %Y"), True, "center")
+                text(xx, base - 28, i, False, "center")
         for j, (label, dash) in enumerate(zip(labels, ([], [6, 2], [1.2, 2]))):
             px = 82 + 155 * j
             c.setDash(dash)
@@ -216,11 +224,6 @@ def render(project, doc, fonts):
                 c.circle(xx, yp(sense(i)[label]), 2.8 if special else 1.6, fill=1)
             c.setFillGray(0)
         c.restoreState()
-        for xx, i in zip(steps, rows):
-            if i in doc["chart_ticks"]:
-                d = date.fromisoformat(visits[i]["date"])
-                text(xx, base - 12, d.strftime("%b %Y"), True, "center")
-                text(xx, base - 26, i, False, "center")
         y = base - 66
 
     def original_t2():
