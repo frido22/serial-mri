@@ -212,7 +212,7 @@ def render(project, doc, fonts):
             c.line(xs[0] - 10, base - 35, xs[-1] + 10, base - 35)
             text((xs[0] + xs[-1]) / 2, base - 49, str(year), True, "center")
 
-        styles = [("#0066A6", []), ("#BF4B05", [6, 2.5]), ("#00785C", [1.5, 2.5])]
+        styles = [("#66c2a5", []), ("#fc8d62", [6, 2.5]), ("#8da0cb", [1.5, 2.5])]
         for j, (label, (color, dash)) in enumerate(zip(labels, styles)):
             px = 99 + 163 * j
             c.setStrokeColor(colors.HexColor(color))
