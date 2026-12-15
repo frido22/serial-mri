@@ -1,4 +1,4 @@
-"""Render the review with the private text, slice selections and local measurements."""
+"""Render the review with the private text and local measurements."""
 
 from pathlib import Path
 from string import ascii_uppercase
@@ -29,6 +29,13 @@ def render(project, doc, fonts):
     first, second = project.primary
     here = project.results
     visits = project.rows
+
+    def scan_date(i):
+        return date.fromisoformat(visits[i]["date"])
+
+    followup = sorted(project.followup, key=scan_date)
+    primary = sorted(first + second, key=scan_date)
+
     brain = xyz(project.grid) > 0
     load = project.aligned
     total = len(doc["pages"])
@@ -122,32 +129,27 @@ def render(project, doc, fonts):
             return list(csv.DictReader(stream))
 
     def stamp(i):
-        return i + "   " + date.fromisoformat(visits[i]["date"]).strftime("%d %b %Y")
+        return i + "   " + scan_date(i).strftime("%d %b %Y")
 
     depth = np.load(project.geometry)["brain_depth"]
     left = (depth > 3) & (np.arange(len(depth))[:, None, None] < project.reference_stop)
-    change = load(here / "symmetric/change.nii.gz")
+    regions = load(here / "symmetric/trajectory/regions.nii.gz")
+    masks = {name: regions == code for code, name in enumerate(labels, 2)}
+    # First maximum breaks ties at the lower axial index.
+    slices = {name: int(m.sum(axis=(0, 1)).argmax()) for name, m in masks.items()}
 
-    def event(kind):
-        return change == {"gain": 1, "loss": 2, "persistent": 3}[kind]
+    # Keep the same whole-brain field of view across visits.
+    xs, ys = np.where(brain.any(axis=2))
+    frame = (
+        max(0, xs.min() - 10), min(brain.shape[0], xs.max() + 11),
+        max(0, ys.min() - 10), min(brain.shape[1], ys.max() + 11),
+    )
 
-    def largest(v):
-        a, n = nd.label(v, nd.generate_binary_structure(3, 2))
-        return a == (1 + np.argmax(np.bincount(a.ravel())[1:]))
-
-    loss = largest(event("loss"))
-    groups = project.sites()
-
-    def region(name):
-        m = np.zeros_like(brain)
-        m[tuple(groups[name].T)] = True
-        return m
-
-    sites = {
-        names[0]: (doc["levels"][0], region(names[0])),
-        project.loss_name: (doc["levels"][1], loss),
-        names[1]: (doc["levels"][2], region(names[1])),
-    }
+    def crop(name, side):
+        z, mask = slices[name], masks[name]
+        center = np.rint(nd.center_of_mass(mask[:, :, z])).astype(int)
+        a, b = np.clip(center - side // 2, 0, np.array(mask.shape[:2]) - side)
+        return a, b, z
 
     @lru_cache(maxsize=6)
     def display(i):
@@ -156,7 +158,7 @@ def render(project, doc, fonts):
         return np.clip(v * (255 / hi), 0, 255).astype("uint8")
 
     def ax(i, k, x, top, width, span=None, mark=None):
-        a, b, h, j = span or doc["flairs"]
+        a, b, h, j = span or frame
         s = width / (b - a)
         pic = Image.fromarray(np.ascontiguousarray(display(i)[a:b, h:j, k].T[::-1]))
         bottom = top - s * (j - h)
@@ -164,22 +166,24 @@ def render(project, doc, fonts):
         if mark is not None:
             border(mark[a:b, h:j, k], x, bottom, s)
 
-    def series(dates, locator=False):
+    def series(group):
         nonlocal y
-        w = 141
-        a, b, h, j = doc["flairs"]
+        dates = {"same_unit": same_unit, "recent": recent}[group]
+        step = 459 / len(dates)
+        w = min(141, step - 6)
+        a, b, h, j = frame
         height = w * (j - h) / (b - a)
-        cols = [114, 267, 420]
+        cols = [109 + (j + 0.5) * step - w / 2 for j in range(len(dates))]
         for x, i in zip(cols, dates):
             text(x + w / 2, y - 10, stamp(i), True, "center")
         y -= 18
         for name in labels:
-            z, m = sites[name]
+            z, m = slices[name], masks[name]
             text(X, y - 21, name.title(), True)
             text(X, y - 38, "z = " + str(z))
             text(X, y - 58, "L         R")
             for x, i in zip(cols, dates):
-                ax(i, z, x, y, w, mark=m if locator else None)
+                ax(i, z, x, y, w, mark=m)
                 text(x + w / 2, y - height - 13, f"{sense(i)[name]:.2f}×", True, "center")
             y -= height + 20
 
@@ -192,12 +196,23 @@ def render(project, doc, fonts):
         r["visit"]: r for r in table("symmetric/trajectory/protocol.csv") if r["sequence"] == "FLAIR"
     }
 
+    units = {}
+    for i in followup:
+        unit = scanners[i]["device_group"]
+        if unit:
+            units.setdefault(unit, []).append(i)
+    # Equal visit counts favor the first unit encountered in date order.
+    same_unit = max(units.values(), key=len, default=[])
+    recent = [i for i in followup if scan_date(i) > scan_date(primary[-1])]
+    if len(same_unit) < 2 or not recent:
+        raise ValueError("Panels require repeat scans on one unit and follow-up after the primary comparison")
+
     def chart(model, legend):
         nonlocal y
         base = y - 258
-        rows = project.followup
+        rows = followup
         other = {i for i in rows if scanners[i]["model"] != model}
-        dates = [date.fromisoformat(visits[i]["date"]) for i in rows]
+        dates = [scan_date(i) for i in rows]
         span = (dates[-1] - dates[0]).days
         steps = [91 + 461 * (d - dates[0]).days / span for d in dates]
 
@@ -225,7 +240,7 @@ def render(project, doc, fonts):
         years = {}
         for xx, i, d in zip(steps, rows, dates):
             years.setdefault(d.year, []).append(xx)
-            bold = i in doc["chart_ticks"]
+            bold = i in same_unit
             c.line(xx, base, xx, base - 4)
             text(xx, base - 16, str(d.day), bold, "center")
             text(xx, base - 29, d.strftime("%b"), bold, "center")
@@ -257,20 +272,15 @@ def render(project, doc, fonts):
 
     def aligned_t2():
         nonlocal y
-        dates = project.config["panel_visits"]
+        dates = (same_unit[0], same_unit[-1])
         radius = project.config["t2_radius_mm"]
         side = 2 * radius
         for j, i in enumerate(dates):
             text(212 + 235 * j, y - 10, stamp(i), True, "center")
         y -= 17
         for name in names:
-            z, mask = sites[name]
-            a, b = np.rint(nd.center_of_mass(mask)[:2]).astype(int) - radius
-            if a < 0 or b < 0 or a + side > mask.shape[0] or b + side > mask.shape[1]:
-                raise ValueError(f"Crop outside the reference grid for {name}")
-            outline = mask[a : a + side, b : b + side, z]
-            if not outline.any():
-                raise ValueError(f"Empty T2 outline for {name}")
+            a, b, z = crop(name, side)
+            outline = masks[name][a : a + side, b : b + side, z]
 
             # Align the outer edges of the 0.25 mm display pixels and the 1 mm mask.
             plane = sitk.Image(side * 4, side * 4, 1, sitk.sitkFloat32)
@@ -352,8 +362,8 @@ def render(project, doc, fonts):
         header += ["FLAIR<br/>" + t for t in titles]
         header += ["T2<br/>" + t for t in titles[:2]]
         rows = [header + ["Fluid<br/>mL"]]
-        for i in project.followup:
-            d = date.fromisoformat(visits[i]["date"]).strftime("%d %b %Y")
+        for i in followup:
+            d = scan_date(i).strftime("%d %b %Y")
             group = scanners[i]["device_group"]
             unit = ascii_uppercase[int(group) - 1] if group and int(group) <= 26 else group or "–"
             scanner = f"<b>{unit}</b>&nbsp;&nbsp;{escape(scanners[i]['model'])}"
@@ -365,37 +375,43 @@ def render(project, doc, fonts):
 
     def cavity():
         nonlocal y
-        w = 126
-        for x0, cap in zip(
-            [116, 274, 432],
-            [
-                i + "   " + date.fromisoformat(visits[i]["date"]).strftime("%b %Y")
-                for i in doc["cavity_pair"]
-            ]
-            + ["Change map"],
-        ):
-            text(x0 + w / 2, y - 10, cap, True, "center")
-        y -= 19
-        fluidm = np.load(here / "cavity/cavity_t1_adc.npz")
-        for k, kind, ym in doc["fluid_slices"]:
-            tag = kind.title()
-            v = event(kind)
-            text(X, y - 20, "z = " + str(k))
-            text(X, y - 37, tag, True)
-            span = (*doc["fluid_crop"], ym - 55, ym + 55)
-            for i, x0 in zip(doc["cavity_pair"], (116, 274)):
-                ax(i, k, x0, y, w, span, mark=fluidm[i])
-            ax(doc["cavity_pair"][-1], k, 432, y, w, span, mark=v)
-            y -= w * 1.1 + 6
-        y -= 6
+        with np.load(here / "cavity/cavity_t1_adc.npz") as data:
+            fluid = {i: data[i] for i in primary}
+        points = np.argwhere(np.logical_or.reduce(list(fluid.values())))
+        center = (points.min(0) + points.max(0)) // 2
+        size = np.array([100, 110])
+        x, h = np.clip(center[:2] - size // 2, 0, np.array(brain.shape[:2]) - size)
+        span = (x, x + 100, h, h + 110)
+        change = load(here / "symmetric/change.nii.gz")
+        maps = {"Gain": change == 1, "Loss": change == 2}
+        step = 459 / (len(primary) + len(maps))
+        w = step - 5
+        cols = [111 + step * j for j in range(len(primary))]
+        map_cols = [111 + step * (len(primary) + j) for j in range(len(maps))]
+        for x0, i in zip(cols, primary):
+            text(x0 + w / 2, y - 10, i, True, "center")
+            text(x0 + w / 2, y - 25, scan_date(i).strftime("%d %b %Y"), False, "center")
+        for x0, label in zip(map_cols, maps):
+            text(x0 + w / 2, y - 10, label, True, "center")
+            text(x0 + w / 2, y - 25, "All four", False, "center")
+        y -= 33
+        for name in labels:
+            z = slices[name]
+            text(X, y - 17, name.title(), True)
+            text(X, y - 34, f"z = {z}")
+            for x0, i in zip(cols, primary):
+                ax(i, z, x0, y, w, span, mark=fluid[i])
+            for x0, mask in zip(map_cols, maps.values()):
+                ax(primary[-1], z, x0, y, w, span, mark=mask)
+            y -= w * 1.1 + 9
 
     def fluid_table(widths, header):
         rows = [header]
-        for r in table("cavity/summary.csv"):
-            if r["visit"] in doc["fluid_table_visits"]:
-                study = date.fromisoformat(visits[r["visit"]]["date"])
-                limits = "–".join(f"{float(r[k]):.1f}" for k in ("strict_ml", "broad_ml"))
-                rows.append([study.strftime("%B %Y"), f"{float(r['primary_ml']):.1f}", limits])
+        summary = {r["visit"]: r for r in table("cavity/summary.csv")}
+        for i in primary:
+            r = summary[i]
+            limits = "–".join(f"{float(r[k]):.1f}" for k in ("strict_ml", "broad_ml"))
+            rows.append([stamp(i), f"{float(r['primary_ml']):.1f}", limits])
         grid(widths, rows)
 
     def drift_table(widths, header):
@@ -478,29 +494,30 @@ def render(project, doc, fonts):
         nonlocal y
         joint = load(here / "symmetric/support.nii.gz") == 4
         levels = {k: doc["white_levels"][k] for k in ("t2", "adc", "pre")}
+        before, after = project.config["secondary"]
+        dates = (min(before, key=scan_date), max(after, key=scan_date))
         side = doc["crop_width"]
+        crops = [crop(name, side) for name in names]
         imgs = {}
-        for k in doc["comparison_pair"]:
+        for k in dates:
             for name in levels:
                 a = project.array(k, name)
                 top = levels[name] * np.median(a[left & (a > 0)])
                 imgs[k, name] = np.clip(a * 255 / top, 0, 255).astype("uint8")
         w = 110
-        for j, label in enumerate(
-            [f"{name}, z = {box[2]}" for name, box in zip(titles[:2], doc["crops"])]
-        ):
+        for j, (_, _, z) in enumerate(crops):
             x0 = 109 + 233 * j
-            text(x0 + w + 3, y - 11, label, True, "center")
-            for t, k in enumerate(doc["comparison_pair"]):
+            text(x0 + w + 3, y - 11, f"{titles[j]}, z = {z}", True, "center")
+            for t, k in enumerate(dates):
                 text(x0 + w / 2 + t * (w + 6), y - 29, k, False, "center")
         y -= 36
         for tag, lab in [("t2", "T2"), ("adc", "ADC"), ("pre", "T1 before")]:
             text(X, y - 18, lab, True)
             if tag == "pre":
                 text(X, y - 33, "contrast", True)
-            for j, (a, b, z) in enumerate(doc["crops"]):
+            for j, (a, b, z) in enumerate(crops):
                 x0 = 109 + 233 * j
-                for t, k in enumerate(doc["comparison_pair"]):
+                for t, k in enumerate(dates):
                     x = x0 + t * (w + 6)
                     block = imgs[k, tag][a : a + side, b : b + side, z]
                     pic = Image.fromarray(np.ascontiguousarray(block.T[::-1]))
@@ -509,17 +526,22 @@ def render(project, doc, fonts):
                         border(joint[a : a + side, b : b + side, z], x, y - w, w / side)
             y -= w + 7
 
-    windows = [
-        ("+".join(before), "+".join(after), a, b)
-        for (before, after), (a, b) in zip(project.windows, doc["plot_labels"])
-    ]
+    def visit_label(ids):
+        if len(ids) == 1:
+            return ids[0]
+        start = followup.index(ids[0])
+        if ids == followup[start : start + len(ids)]:
+            return f"{ids[0]}–{ids[-1]}"
+        return ", ".join(ids)
+
+    windows = sorted(project.windows, key=lambda pair: len(pair[0]) != len(pair[1]))
 
     def volume_plot():
         nonlocal y
         c.saveState()
 
         def at(v):
-            return 269 + 176 * v
+            return 320 + 125 * v
 
         for x0, lab in [(X, "Earlier"), (111, "Later"), (501, "Main"), (562, "Wider")]:
             text(x0, y - 12, lab, True, "right" if x0 > 450 else "left")
@@ -530,13 +552,14 @@ def render(project, doc, fonts):
         c.setDash(2, 2)
         c.line(at(0), y - 4, at(0), y - 28 * len(windows))
         c.setDash()
-        for i, (early, late, a, b) in enumerate(windows):
+        for i, (before, after) in enumerate(windows):
             yp = y - 14 - 28 * i
-            if len(early.split("+")) != len(late.split("+")):
+            if len(before) != len(after):
                 c.setLineWidth(0.4)
                 c.line(X, yp + 14, 568, yp + 14)
-            text(X, yp - 4, a, i == 0)
-            text(111, yp - 4, b, i == 0)
+            text(X, yp - 4, visit_label(before), i == 0)
+            text(111, yp - 4, visit_label(after), i == 0)
+            early, late = "+".join(before), "+".join(after)
             main, wide = [periods[early, late, "combined", m, "all"] for m in ("main", "wide")]
             c.setLineWidth(0.8)
             c.line(at(wide), yp, at(main), yp)
@@ -546,8 +569,8 @@ def render(project, doc, fonts):
                 c.setFillGray(0)
                 text(xx, yp - 4, amount(value), i == 0, "right")
         y -= 28 * len(windows) + 2
-        c.line(at(-0.5), y, at(1), y)
-        for k in [-0.5, 0, 0.5, 1]:
+        c.line(at(-1), y, at(1), y)
+        for k in [-1, -0.5, 0, 0.5, 1]:
             c.line(at(k), y, at(k), y - 3)
             text(at(k), y - 16, str(k).replace("-", "−"), False, "center")
         c.restoreState()

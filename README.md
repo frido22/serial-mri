@@ -21,14 +21,18 @@ The workflow starts from a prepared study on a 1 mm RAS grid. Images, masks, tra
 | `DICOM_DIR` | Original visit and PET archives in catalog order |
 | `REGIONS` | NPZ with `reference`, `seed`, `domain` and crop `bounds` |
 | `AXIS` | Midline x index for matching reference tissue |
-| `REVIEW` | Reviewed JSON with page content, slice selections and figure labels |
+| `REVIEW` | Reviewed JSON with page content, display scales and figure labels |
 | `OUT` | New private output directory |
 
 Each visit has an `id`, ISO `date` and paths to `flair`, `t1c` and `adc`. The [loader](mri/common.py) reads two fixed regions from `site_file` using `site_keys`. Each entry in `windows` pairs earlier and later visit lists. The first pair is primary. Each period requires a strict majority of its scans. The separate `secondary` pair checks agreement on other dates.
 
 The timeline, FLAIR and T2 ratios, and scanner table use every visit in `followup`. The chart block takes the DICOM model name and a display label. Marker groups come from the FLAIR headers. Matching station and serial identifiers receive the same anonymous unit code.
 
-The image panels illustrate dates from that timeline. The T2 panels use the same slice levels and fixed outlines as the FLAIR views. The renderer interpolates each T2 volume directly onto the display plane. Ratios under the panels use the full 3D region on each scan's acquisition grid.
+## Figure selection
+
+The renderer shows every visit on the most frequently used scanner unit, breaking ties by earliest visit. It uses the first and last of these visits for T2. The recent series includes every scan after the primary comparison. The cavity panels show all primary visits and both directions of change. The cross-sequence panels use the endpoints of the secondary comparison. The volume plot includes every configured comparison.
+
+For each 3D region in `symmetric/trajectory/regions.nii.gz`, the renderer selects the axial slice with the largest cross-section. Ties use the lowest slice index. This plane stays fixed across dates and sequences. T2 and cross-sequence close-ups center on the region in that slice. The cavity frame centers on the combined fluid masks. The T2 images are interpolated directly onto the display plane. Ratios use the full region on each acquisition grid.
 
 ## Run
 
