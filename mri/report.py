@@ -1,6 +1,8 @@
 """Render the review with the private text, slice selections and local measurements."""
 
 from pathlib import Path
+from string import ascii_uppercase
+from xml.sax.saxutils import escape
 import csv
 import json
 import numpy as np
@@ -164,30 +166,37 @@ def render(project, doc, fonts):
 
     def series(dates, locator=False):
         nonlocal y
-        w = 146
-        cols = [112, 265, 418]
+        w = 141
+        a, b, h, j = doc["flairs"]
+        height = w * (j - h) / (b - a)
+        cols = [114, 267, 420]
         for x, i in zip(cols, dates):
             text(x + w / 2, y - 10, stamp(i), True, "center")
         y -= 18
-        for name, (z, m) in sites.items():
+        for name in labels:
+            z, m = sites[name]
             text(X, y - 21, name.title(), True)
             text(X, y - 38, "z = " + str(z))
             text(X, y - 58, "L         R")
             for x, i in zip(cols, dates):
                 ax(i, z, x, y, w, mark=m if locator else None)
-            y -= w * (doc["flairs"][3] - doc["flairs"][2]) / (doc["flairs"][1] - doc["flairs"][0]) + 5
-        y -= 4
+                text(x + w / 2, y - height - 13, f"{sense(i)[name]:.2f}×", True, "center")
+            y -= height + 20
 
     def sense(i):
         return {r["region"]: float(r["relative"]) for r in native_rows if r["visit"] == i}
 
     native_rows = table("symmetric/trajectory/native_grid.csv")
+    t2_rows = {(r["visit"], r["region"]): r for r in table("panels/native_grid.csv")}
+    scanners = {
+        r["visit"]: r for r in table("symmetric/trajectory/protocol.csv") if r["sequence"] == "FLAIR"
+    }
 
-    def chart(scanner_model=None):
+    def chart(model, legend):
         nonlocal y
-        base = y - 240 - (18 if scanner_model else 0)
+        base = y - 258
         rows = project.followup
-        other = set(doc["protocol_changes"]).intersection(rows)
+        other = {i for i in rows if scanners[i]["model"] != model}
         dates = [date.fromisoformat(visits[i]["date"]) for i in rows]
         span = (dates[-1] - dates[0]).days
         steps = [91 + 461 * (d - dates[0]).days / span for d in dates]
@@ -202,12 +211,11 @@ def render(project, doc, fonts):
             c.circle(x, height, 3 if hollow else 1.9, fill=1)
 
         c.saveState()
-        if scanner_model:
-            marker(103, y - 31, False)
-            text(114, y - 35, f"{scanner_model} ({len(rows) - len(other)} scans)")
-            marker(362, y - 31, True)
-            c.setFillColor(colors.black)
-            text(373, y - 35, f"Other scanner models ({len(other)} scans)")
+        marker(103, y - 31, False)
+        text(114, y - 35, f"{legend} ({len(rows) - len(other)} scans)")
+        marker(362, y - 31, True)
+        c.setFillColor(colors.black)
+        text(373, y - 35, f"Other scanner models ({len(other)} scans)")
         c.setLineWidth(0.65)
         c.line(82, base, 82, yp(2) + 8)
         c.line(82, base, 561, base)
@@ -249,7 +257,6 @@ def render(project, doc, fonts):
 
     def aligned_t2():
         nonlocal y
-        rows = {(r["visit"], r["region"]): r for r in table("panels/native_grid.csv")}
         dates = project.config["panel_visits"]
         radius = project.config["t2_radius_mm"]
         side = 2 * radius
@@ -274,7 +281,7 @@ def render(project, doc, fonts):
             text(X, y - 16, name.title(), True)
             text(X, y - 33, f"z = {z}")
             for j, i in enumerate(dates):
-                row = rows[i, name]
+                row = t2_rows[i, name]
                 data = project.resample(i, "t2", plane)[:, :, 0]
                 white = project.config["t2_window"] * float(row["reference"])
                 pic = Image.fromarray(np.clip(data.T[::-1] * (255 / white), 0, 255).astype("uint8"))
@@ -341,18 +348,20 @@ def render(project, doc, fonts):
 
     def visits_table():
         fluidml = {q["visit"]: float(q["primary_ml"]) for q in table("cavity/summary.csv")}
-        fields = {q["visit"]: q["field"] for q in table(project.work / "access/native_inventory.csv")}
-        rows = [["Visit", "Date", "Field", *titles, "Fluid, mL"]]
-        for i in visits:
+        header = ["Visit", "Date", "Unit and model"]
+        header += ["FLAIR<br/>" + t for t in titles]
+        header += ["T2<br/>" + t for t in titles[:2]]
+        rows = [header + ["Fluid<br/>mL"]]
+        for i in project.followup:
             d = date.fromisoformat(visits[i]["date"]).strftime("%d %b %Y")
-            row = [i, d, (fields[i]) + " T"]
-            row += (
-                ([f"{sense(i)[tag]:.2f}" for tag in labels] + [f"{fluidml[i]:.1f}"])
-                if i in project.followup
-                else ["—"] * 4
-            )
-            rows.append(row)
-        grid([45, 102, 56, 84, 75, 73, 89], rows)
+            group = scanners[i]["device_group"]
+            unit = ascii_uppercase[int(group) - 1] if group and int(group) <= 26 else group or "–"
+            scanner = f"<b>{unit}</b>&nbsp;&nbsp;{escape(scanners[i]['model'])}"
+            ratios = sense(i)
+            flair = [f"{ratios[tag]:.2f}" for tag in labels]
+            t2 = [f"{float(t2_rows[i, tag]['site_left']):.2f}" for tag in names]
+            rows.append([i, d, scanner, *flair, *t2, f"{fluidml[i]:.1f}"])
+        grid([32, 72, 130, 59, 46, 43, 59, 46, 37], rows)
 
     def cavity():
         nonlocal y

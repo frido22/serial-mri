@@ -38,7 +38,7 @@ def main():
     sites = project.sites()
     masks = regions(project, sites)
     rows = []
-    for visit in project.config["t2_visits"]:
+    for visit in project.followup:
         native = read(project.work / "t2" / f"{visit}_t2.nii.gz")
         tx = sitk.ReadTransform(str(project.work / "t2" / f"{visit}_flair.tfm"))
         mapped = project_mask(masks, project.grid, native, tx)

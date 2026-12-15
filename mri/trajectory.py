@@ -20,7 +20,7 @@ def seconds(value):
 def protocol(project, folder):
     # Preserve device equivalence, without exporting serial numbers or stations.
     groups, rows = {}, []
-    for visit in project.config["protocol_visits"]:
+    for visit in project.followup:
         base = project.work / "access" / visit
         series = json.loads(base.with_suffix(".catalog.json").read_text())["series"]
         selection = json.loads(base.with_suffix(".extracted.json").read_text())
